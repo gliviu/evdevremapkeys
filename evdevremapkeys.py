@@ -42,10 +42,9 @@ repeat_tasks = {}
 remapped_tasks = {}
 long_press_tasks = {}
 
-@asyncio.coroutine
-def handle_events(input, output, remappings):
+async def handle_events(input, output, remappings):
     while True:
-        events = yield from input.async_read()  # noqa
+        events = await input.async_read()  # noqa
         for event in events:
             if event.type == ecodes.EV_KEY and \
                event.code in remappings:
@@ -55,17 +54,15 @@ def handle_events(input, output, remappings):
                 output.syn()
 
 
-@asyncio.coroutine
-def repeat_event(event, rate, count, codes, values, output):
+async def repeat_event(event, rate, count, codes, values, output):
     if count == 0:
         count = -1
-    while count is not 0:
+    while count != 0:
         count -= 1
         write_output(codes, values, event, output)
-        yield from asyncio.sleep(rate)
+        await asyncio.sleep(rate)
 
-@asyncio.coroutine
-def long_press_event(long_press, event, original_code, output):
+async def long_press_event(long_press, event, original_code, output):
     long_press_duration = long_press.get('duration', DEFAULT_LONG_PRESS_DURATION)
     long_press_value = long_press.get('value', [KEY_DOWN, KEY_UP])
     long_press_code = long_press.get('code', [])
@@ -75,7 +72,7 @@ def long_press_event(long_press, event, original_code, output):
     repeat = long_press.get('repeat', False)
     rate = long_press.get('rate', DEFAULT_RATE)
     count = 1 if not repeat else long_press.get('count', 0)
-    yield from asyncio.sleep(long_press_duration)
+    await asyncio.sleep(long_press_duration)
     event.type = long_press_type if long_press_type else event.type
     repeat_tasks[original_code] = asyncio.ensure_future(repeat_event(event, rate, count, long_press_code, long_press_value, output))
 
@@ -102,8 +99,8 @@ def remap_event(output, event, remappings):
             values = remapping.get('value', [event.value])
             write_output(codes, values, event, output)
         else:
-            is_key_down = event.value is KEY_DOWN
-            is_key_up = event.value is KEY_UP
+            is_key_down = event.value == KEY_DOWN
+            is_key_up = event.value == KEY_UP
 
             if not (is_key_up or is_key_down):
                 return
@@ -329,30 +326,32 @@ def register_device(device):
     asyncio.ensure_future(handle_events(input, output, remappings))
 
 
-@asyncio.coroutine
-def shutdown(loop):
-    tasks = [task for task in asyncio.Task.all_tasks() if task is not
-             asyncio.tasks.Task.current_task()]
+async def shutdown(loop):
+    tasks = [task for task in asyncio.all_tasks(loop) if task is not
+             asyncio.current_task(loop)]
     list(map(lambda task: task.cancel(), tasks))
-    yield from asyncio.gather(*tasks, return_exceptions=True)
+    await asyncio.gather(*tasks, return_exceptions=True)
     loop.stop()
 
 
 def run_loop(args):
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
     config = load_config(args.config_file)
     for device in config['devices']:
         register_device(device)
 
-    loop = asyncio.get_event_loop()
-    loop.add_signal_handler(signal.SIGTERM,
-                            functools.partial(asyncio.ensure_future,
-                                              shutdown(loop)))
+    def on_sigterm():
+        asyncio.ensure_future(shutdown(loop))
+
+    loop.add_signal_handler(signal.SIGTERM, on_sigterm)
 
     try:
         loop.run_forever()
     except KeyboardInterrupt:
         loop.remove_signal_handler(signal.SIGTERM)
-        loop.run_until_complete(asyncio.ensure_future(shutdown(loop)))
+        loop.run_until_complete(shutdown(loop))
     finally:
         loop.close()
 
